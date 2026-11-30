@@ -6,27 +6,14 @@ Supports 3 NLP Approaches:
   3. Heuristic: Airline Domain Lexicon with 2-Word Negation Flipping (nlp_utils.py)
 """
 
-import gzip
-import math
-import pickle
-import re
-from collections import Counter
 from typing import Dict, List, Tuple
 
 import joblib
 import nltk
-import numpy as np
 import pandas as pd
-from scipy import sparse
 import streamlit as st
 
-from nlp_utils import (
-    clean_text,
-    heuristic_sentiment_scores,
-    NEGATION_WORDS,
-    POSITIVE_LEXICON,
-    NEGATIVE_LEXICON,
-)
+from nlp_utils import clean_text, heuristic_sentiment_scores
 
 # 1. Page Configuration (Must be the first Streamlit command)
 st.set_page_config(
@@ -58,89 +45,26 @@ def ensure_nltk_resources() -> bool:
 ensure_nltk_resources()
 
 
-# 3. Cached Model Loader Supporting Both sklearn Pipeline & Portable Weights (Task 8.3)
-class PortableTfidfLogRegModel:
-    """Lightweight predictor for serialized TF-IDF (1,2) + LogisticRegression weights."""
-
-    def __init__(self, artifact: dict):
-        self.vocab: Dict[str, int] = artifact["vocab"]
-        self.idf: np.ndarray = np.asarray(artifact["idf"], dtype=np.float64)
-        self.W: np.ndarray = np.asarray(artifact["W"], dtype=np.float64)
-        self.b: np.ndarray = np.asarray(artifact["b"], dtype=np.float64)
-        self.classes_: np.ndarray = np.array(artifact.get("labels", ["negative", "neutral", "positive"]))
-        self.ngram_range: Tuple[int, int] = tuple(artifact.get("ngram_range", (1, 2)))
-
-    def _extract_ngrams(self, text: str) -> List[str]:
-        toks = [t for t in text.split() if len(t) > 1]
-        out: List[str] = []
-        for n in range(self.ngram_range[0], self.ngram_range[1] + 1):
-            if n == 1:
-                out.extend(toks)
-            else:
-                out.extend(" ".join(toks[i : i + n]) for i in range(len(toks) - n + 1))
-        return out
-
-    def predict_proba(self, texts: List[str]) -> np.ndarray:
-        rows, cols, vals = [], [], []
-        for r_idx, txt in enumerate(texts):
-            ngs = self._extract_ngrams(txt)
-            counts = Counter(g for g in ngs if g in self.vocab)
-            for g, c in counts.items():
-                rows.append(r_idx)
-                cols.append(self.vocab[g])
-                vals.append(float(c))
-        X = sparse.csr_matrix((vals, (rows, cols)), shape=(len(texts), len(self.vocab)), dtype=np.float64)
-        X = X.multiply(self.idf).tocsr()
-        norms = np.sqrt(np.asarray(X.power(2).sum(axis=1)).ravel())
-        norms[norms == 0] = 1.0
-        X = sparse.diags(1.0 / norms).dot(X).tocsr()
-
-        logits = X.dot(self.W) + self.b
-        logits -= logits.max(axis=1, keepdims=True)
-        exp_l = np.exp(logits)
-        return exp_l / exp_l.sum(axis=1, keepdims=True)
-
-    def predict(self, texts: List[str]) -> np.ndarray:
-        probs = self.predict_proba(texts)
-        return self.classes_[np.argmax(probs, axis=1)]
+# 3. Cached loading of the sklearn Pipeline saved by the notebook (Task 6.7 / 8.3)
+@st.cache_resource
+def load_sentiment_model(model_path: str = "sentiment_model.joblib"):
+    model = joblib.load(model_path)
+    if not hasattr(model, "predict_proba"):
+        st.error("sentiment_model.joblib is not a scikit-learn Pipeline. Re-run notebook Task 6.7 and commit the new file.")
+        st.stop()
+    return model
 
 
 @st.cache_resource
-def load_sentiment_model(model_path: str = "sentiment_model.joblib"):
-    """Load the saved sklearn Pipeline or portable weight dictionary once and cache it."""
-    try:
-        loaded = joblib.load(model_path)
-        if hasattr(loaded, "predict") and hasattr(loaded, "predict_proba"):
-            return loaded
-        if isinstance(loaded, dict) and "vocab" in loaded:
-            return PortableTfidfLogRegModel(loaded)
-    except Exception:
-        pass
-
-    with gzip.open(model_path, "rb") as f:
-        artifact = pickle.load(f)
-    if isinstance(artifact, dict) and "vocab" in artifact:
-        return PortableTfidfLogRegModel(artifact)
-    return artifact
+def get_vader():
+    from nltk.sentiment import SentimentIntensityAnalyzer
+    return SentimentIntensityAnalyzer()
 
 
 def run_vader_sentiment(raw_text: str) -> Tuple[str, float, Dict[str, float]]:
-    """Evaluate raw text using NLTK VADER with safe fallback if lexicon is unavailable."""
-    try:
-        from nltk.sentiment import SentimentIntensityAnalyzer
-
-        sia = SentimentIntensityAnalyzer()
-        scores = sia.polarity_scores(raw_text)
-        comp = scores["compound"]
-    except Exception:
-        # Fallback social-media valence calculation if NLTK VADER download is blocked offline
-        _, pos_c, neg_c = heuristic_sentiment_scores(raw_text)
-        raw_val = (pos_c - neg_c) * 1.8
-        if "!" in raw_text and raw_val != 0:
-            raw_val += 0.3 * min(raw_text.count("!"), 4) * (1 if raw_val > 0 else -1)
-        comp = raw_val / math.sqrt(raw_val * raw_val + 15.0)
-        scores = {"neg": float(neg_c), "neu": 1.0, "pos": float(pos_c), "compound": round(comp, 4)}
-
+    """Score raw text with NLTK VADER (designed for social-media text, so no cleaning)."""
+    scores = get_vader().polarity_scores(raw_text)
+    comp = scores["compound"]
     if comp >= 0.05:
         label = "positive"
     elif comp <= -0.05:
@@ -178,11 +102,7 @@ def get_pos_tags(cleaned_text: str) -> List[Tuple[str, str, str]]:
         "CC": "Coordinating Conjunction",
         "MD": "Modal Auxiliary",
     }
-    try:
-        raw_tags = nltk.pos_tag(tokens)
-    except Exception:
-        raw_tags = [(w, "JJ" if w in (POSITIVE_LEXICON | NEGATIVE_LEXICON) else ("RB" if w in NEGATION_WORDS else "NN")) for w in tokens]
-
+    raw_tags = nltk.pos_tag(tokens)
     return [(w, t, tag_descriptions.get(t, "Other / Particle")) for w, t in raw_tags]
 
 
@@ -284,23 +204,18 @@ if predict_clicked:
             st.markdown(f"**Cleaned Text (`clean_text`):** `{cleaned}`")
         else:
             st.warning(
-                "⚠️ **Note:** After RegEx cleaning (removing URLs, `@mentions`, numbers, punctuation, and emojis), "
-                "no alphabetic words remained (`clean_text` is empty). Using fallback token `'empty_tweet'`."
+                "⚠️ After RegEx cleaning (removing URLs, `@mentions`, numbers, punctuation and emojis) "
+                "no words are left. The ML model has nothing to read; try VADER, which reads emojis in the raw text."
             )
-
-        safe_cleaned = cleaned if cleaned else "empty_tweet"
 
         # Execute selected approach
         if approach.startswith("ML Model"):
-            model = load_sentiment_model("sentiment_model.joblib")
             if not cleaned:
-                pred_label = "neutral"
-                probs_dict = {"negative": 0.25, "neutral": 0.55, "positive": 0.20}
-            else:
-                pred_label = str(model.predict([safe_cleaned])[0])
-                probs_arr = model.predict_proba([safe_cleaned])[0]
-                classes = [str(c) for c in model.classes_]
-                probs_dict = {c: float(p) for c, p in zip(classes, probs_arr)}
+                st.stop()
+            model = load_sentiment_model("sentiment_model.joblib")
+            pred_label = str(model.predict([cleaned])[0])
+            probs_arr = model.predict_proba([cleaned])[0]
+            probs_dict = {str(c): float(p) for c, p in zip(model.classes_, probs_arr)}
 
             confidence = probs_dict.get(pred_label, 0.0)
             detail_msg = f"Predicted by **TF-IDF (1,2) + Logistic Regression** with **{confidence * 100:.1f}%** confidence."

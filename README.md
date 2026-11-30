@@ -85,10 +85,26 @@ Raw Tweet (Tweets.csv)
 ├── app.py                   # Streamlit web application (Task 8)
 ├── nlp_utils.py             # Shared RegEx cleaning & heuristic lexicon module used by notebook & app
 ├── sentiment_model.joblib   # Trained TF-IDF (1,2) + LogisticRegression model artifact
-├── requirements.txt         # Pinned dependencies for Streamlit Community Cloud deployment
+├── requirements.txt         # Pinned dependencies (written by notebook Task 6.7 with the versions used for training)
+├── screenshots/             # Notebook plots + 5 app screenshots
 └── README.md                # Project documentation, results table, and setup guide
 
 ```
+
+## Screenshots
+
+| Screen | File |
+| ----- | ----- |
+| App start screen | `screenshots/app_1_start.png` |
+| Positive prediction | `screenshots/app_2_positive.png` |
+| Negative prediction | `screenshots/app_3_negative.png` |
+| ML probability chart | `screenshots/app_4_probabilities.png` |
+| POS tags expander | `screenshots/app_5_pos.png` |
+| EDA, top words, confusion matrices, feature size, PCA, comparison, POS | `screenshots/task*.png` |
+
+## Video
+
+`[Paste your Google Drive / Unlisted YouTube link here]`
 
 ## 6. How to Run in Google Colab & Locally
 

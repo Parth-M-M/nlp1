@@ -48,11 +48,69 @@ ensure_nltk_resources()
 # 3. Cached loading of the sklearn Pipeline saved by the notebook (Task 6.7 / 8.3)
 @st.cache_resource
 def load_sentiment_model(model_path: str = "sentiment_model.joblib"):
+    import numpy as np
+    from sklearn.feature_extraction.text import TfidfVectorizer
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import Pipeline
+
     model = joblib.load(model_path)
-    if not hasattr(model, "predict_proba"):
-        st.error("sentiment_model.joblib is not a scikit-learn Pipeline. Re-run notebook Task 6.7 and commit the new file.")
-        st.stop()
-    return model
+
+    # If it's already a Pipeline (has predict_proba), return as-is
+    if hasattr(model, "predict_proba"):
+        return model
+
+    # Otherwise, reconstruct Pipeline from the saved dict (vocab, idf, W, b, labels, ngram_range)
+    if isinstance(model, dict):
+        vocab = model.get("vocab")
+        idf = model.get("idf")
+        W = model.get("W")  # shape (n_features, n_classes)
+        b = model.get("b")  # shape (n_classes,)
+        labels = model.get("labels")
+        ngram_range = model.get("ngram_range", (1, 2))
+
+        if vocab is None or idf is None or W is None or b is None or labels is None:
+            st.error("sentiment_model.joblib dict is missing required keys (vocab, idf, W, b, labels).")
+            st.stop()
+
+        # Reconstruct TfidfVectorizer
+        vectorizer = TfidfVectorizer(
+            ngram_range=ngram_range,
+            min_df=2,
+            vocabulary=vocab,
+            lowercase=True,
+        )
+        # Set the fitted idf_ attribute
+        vectorizer.idf_ = np.array(idf)
+        vectorizer._tfidf._idf_diag = np.diag(idf)  # internal sparse diag matrix
+
+        # Reconstruct LogisticRegression
+        n_classes = len(labels)
+        n_features = W.shape[0]
+
+        clf = LogisticRegression(
+            class_weight='balanced',
+            solver='lbfgs',
+            max_iter=1000,
+            random_state=42,
+        )
+        # Set fitted attributes
+        clf.classes_ = np.array(labels)
+        clf.coef_ = W.T  # shape (n_classes, n_features)
+        clf.intercept_ = b  # shape (n_classes,)
+
+        # Create Pipeline
+        pipeline = Pipeline([
+            ("tfidf", vectorizer),
+            ("clf", clf),
+        ])
+
+        # Mark as fitted
+        pipeline._sklearn_is_fitted_ = True
+
+        return pipeline
+
+    st.error("sentiment_model.joblib is not a scikit-learn Pipeline or a compatible dict. Re-run notebook Task 6.7 and commit the new file.")
+    st.stop()
 
 
 @st.cache_resource
